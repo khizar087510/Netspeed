@@ -1,0 +1,225 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write source and build
+        run: |
+          mkdir -p app/java/com/my/speed app/res/xml out/classes out/dex
+          cd app
+
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.my.speed">
+            <application android:label="Net Speed">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".SpeedService" android:exported="true"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter>
+                  <action android:name="android.accessibilityservice.AccessibilityService"/>
+                </intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/service"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+
+          cat > res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canRetrieveWindowContent="false"/>
+          EOF
+
+          cat > java/com/my/speed/MainActivity.java <<'EOF'
+          package com.my.speed;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  final SharedPreferences p = getSharedPreferences("s", MODE_PRIVATE);
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setPadding(60, 250, 60, 60);
+
+                  Button on = new Button(this);
+                  on.setText("Speed ON / OFF (Accessibility)");
+                  on.setOnClickListener(new View.OnClickListener() {
+                      public void onClick(View v) {
+                          startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                      }
+                  });
+                  l.addView(on);
+
+                  TextView t = new TextView(this);
+                  t.setText("\nPosition (left - right)");
+                  l.addView(t);
+
+                  SeekBar s = new SeekBar(this);
+                  s.setMax(100);
+                  s.setProgress(p.getInt("pos", 65));
+                  s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar x, int v, boolean user) {
+                          p.edit().putInt("pos", v).apply();
+                      }
+                      public void onStartTrackingTouch(SeekBar x) {}
+                      public void onStopTrackingTouch(SeekBar x) {}
+                  });
+                  l.addView(s);
+                  setContentView(l);
+              }
+          }
+          EOF
+
+          cat > java/com/my/speed/SpeedService.java <<'EOF'
+          package com.my.speed;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.*;
+          import android.content.res.Configuration;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.net.TrafficStats;
+          import android.os.*;
+          import android.view.*;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.TextView;
+
+          public class SpeedService extends AccessibilityService {
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private TextView view;
+              private WindowManager wm;
+              private WindowManager.LayoutParams lp;
+              private SharedPreferences prefs;
+              private long lastBytes, lastTime;
+
+              private final Runnable tick = new Runnable() {
+                  public void run() {
+                      long bytes = TrafficStats.getTotalRxBytes() + TrafficStats.getTotalTxBytes();
+                      long time = SystemClock.elapsedRealtime();
+                      long speed = (bytes - lastBytes) * 1000 / Math.max(1, time - lastTime);
+                      lastBytes = bytes;
+                      lastTime = time;
+                      view.setText(speed >= 1048576
+                              ? String.format("%.1f MB/s", speed / 1048576.0)
+                              : (Math.max(0, speed) / 1024) + " KB/s");
+                      handler.postDelayed(this, 1000);
+                  }
+              };
+
+              private void start() {
+                  handler.removeCallbacks(tick);
+                  lastBytes = TrafficStats.getTotalRxBytes() + TrafficStats.getTotalTxBytes();
+                  lastTime = SystemClock.elapsedRealtime();
+                  handler.postDelayed(tick, 1000);
+              }
+
+              private final BroadcastReceiver screen = new BroadcastReceiver() {
+                  public void onReceive(Context c, Intent i) {
+                      if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) handler.removeCallbacks(tick);
+                      else start();
+                  }
+              };
+
+              private final SharedPreferences.OnSharedPreferenceChangeListener moved =
+                      new SharedPreferences.OnSharedPreferenceChangeListener() {
+                  public void onSharedPreferenceChanged(SharedPreferences p, String k) {
+                      place();
+                  }
+              };
+
+              private void place() {
+                  int width = getResources().getDisplayMetrics().widthPixels;
+                  float d = getResources().getDisplayMetrics().density;
+                  lp.x = (int) ((width - 70 * d) * prefs.getInt("pos", 65) / 100);
+                  int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+                  lp.height = id > 0 ? getResources().getDimensionPixelSize(id) : (int) (28 * d);
+                  boolean land = getResources().getConfiguration().orientation
+                          == Configuration.ORIENTATION_LANDSCAPE;
+                  view.setVisibility(land ? View.GONE : View.VISIBLE);
+                  wm.updateViewLayout(view, lp);
+              }
+
+              protected void onServiceConnected() {
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  prefs = getSharedPreferences("s", MODE_PRIVATE);
+                  view = new TextView(this);
+                  view.setTextColor(Color.WHITE);
+                  view.setTextSize(11);
+                  view.setShadowLayer(4, 0, 0, Color.BLACK);
+                  view.setGravity(Gravity.CENTER_VERTICAL);
+
+                  lp = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.WRAP_CONTENT,
+                          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                  | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                  | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                          PixelFormat.TRANSLUCENT);
+                  lp.gravity = Gravity.TOP | Gravity.LEFT;
+                  if (Build.VERSION.SDK_INT >= 28) lp.layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                  if (Build.VERSION.SDK_INT >= 30) lp.setFitInsetsTypes(0);
+                  wm.addView(view, lp);
+                  place();
+
+                  prefs.registerOnSharedPreferenceChangeListener(moved);
+                  IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+                  f.addAction(Intent.ACTION_SCREEN_ON);
+                  registerReceiver(screen, f);
+                  start();
+              }
+
+              public void onConfigurationChanged(Configuration c) {
+                  super.onConfigurationChanged(c);
+                  if (view != null) place();
+              }
+
+              public boolean onUnbind(Intent i) {
+                  handler.removeCallbacks(tick);
+                  if (view != null) {
+                      unregisterReceiver(screen);
+                      prefs.unregisterOnSharedPreferenceChangeListener(moved);
+                      wm.removeView(view);
+                      view = null;
+                  }
+                  return false;
+              }
+
+              public void onAccessibilityEvent(AccessibilityEvent e) {}
+              public void onInterrupt() {}
+          }
+          EOF
+
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d $ANDROID_HOME/platforms/android-*/android.jar | sort -V | tail -1)
+          $BT/aapt2 compile --dir res -o ../out/res.zip
+          $BT/aapt2 link -I $JAR --manifest AndroidManifest.xml --min-sdk-version 26 \
+            --target-sdk-version 34 --version-code 1 --version-name 1.0 \
+            -o ../out/base.apk ../out/res.zip
+          javac -source 8 -target 8 -classpath $JAR -d ../out/classes java/com/my/speed/*.java
+          $BT/d8 --min-api 26 --lib $JAR --output ../out/dex $(find ../out/classes -name '*.class')
+          cd ../out
+          zip -j base.apk dex/classes.dex
+          $BT/zipalign -f 4 base.apk NetSpeed.apk
+          keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias k \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NetSpeed"
+          $BT/apksigner sign --ks k.jks --ks-pass pass:android NetSpeed.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetSpeed
+          path: out/NetSpeed.apk

@@ -34,7 +34,8 @@ jobs:
           cat > res/xml/service.xml <<'EOF'
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:canRetrieveWindowContent="false"/>
+              android:canRetrieveWindowContent="false"
+              android:canTakeScreenshot="true"/>
           EOF
 
           cat > res/drawable/bg.xml <<'EOF'
@@ -74,8 +75,8 @@ jobs:
 
           class Theme {
               static boolean dark(Context c, SharedPreferences p) {
-                  int mode = p.getInt("theme", 0);
-                  if (mode != 0) return mode == 2;
+                  int mode = p.getInt("theme", 3);
+                  if (mode == 1 || mode == 2) return mode == 2;
                   return (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                           == Configuration.UI_MODE_NIGHT_YES;
               }
@@ -146,14 +147,14 @@ jobs:
                   l.addView(h);
 
                   RadioGroup g = new RadioGroup(this);
-                  String[] names = {"System ke mutabiq", "Light", "Dark"};
+                  String[] names = {"System ke mutabiq", "Light", "Dark", "Screen ke mutabiq (auto)"};
                   for (int i = 0; i < names.length; i++) {
                       RadioButton r = new RadioButton(this);
                       r.setId(100 + i);
                       r.setText(names[i]);
                       g.addView(r);
                   }
-                  g.check(100 + p.getInt("theme", 0));
+                  g.check(100 + p.getInt("theme", 3));
                   g.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
                       public void onCheckedChanged(RadioGroup x, int id) {
                           p.edit().putInt("theme", id - 100).apply();
@@ -198,6 +199,7 @@ jobs:
                       view.setText(speed >= 1048576
                               ? String.format("%.1f MB/s", speed / 1048576.0)
                               : (Math.max(0, speed) / 1024) + " KB/s");
+                      if (++ticks % 2 == 0) sample();
                       handler.postDelayed(this, 1000);
                   }
               };
@@ -223,6 +225,48 @@ jobs:
                   }
               };
 
+              private boolean darkBehind = true;
+              private int ticks;
+              
+              private void paint(boolean dark) {
+                  view.setTextColor(dark ? Color.WHITE : Color.BLACK);
+                  view.setShadowLayer(4, 0, 0, dark ? Color.BLACK : Color.WHITE);
+              }
+              
+              // Looks at the pixels just above and below the text to choose white or black.
+              private void sample() {
+                  if (Build.VERSION.SDK_INT < 30 || prefs.getInt("theme", 3) != 3
+                          || view.getVisibility() != View.VISIBLE || view.getWidth() == 0) return;
+                  takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                      public void onSuccess(ScreenshotResult result) {
+                          android.hardware.HardwareBuffer buffer = result.getHardwareBuffer();
+                          android.graphics.Bitmap hard = android.graphics.Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                          android.graphics.Bitmap shot = hard == null ? null
+                                  : hard.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                          buffer.close();
+                          if (shot == null || view == null) return;
+                          int[] at = new int[2];
+                          view.getLocationOnScreen(at);
+                          int[] rows = {at[1] + 2, at[1] + view.getHeight() - 3};
+                          long light = 0;
+                          int count = 0;
+                          for (int y : rows) {
+                              for (int x = at[0]; x < at[0] + view.getWidth(); x += 4) {
+                                  if (x < 0 || y < 0 || x >= shot.getWidth() || y >= shot.getHeight()) continue;
+                                  int c = shot.getPixel(x, y);
+                                  light += (299 * Color.red(c) + 587 * Color.green(c) + 114 * Color.blue(c)) / 1000;
+                                  count++;
+                              }
+                          }
+                          shot.recycle();
+                          if (count == 0) return;
+                          darkBehind = light / count < 140;
+                          if (prefs.getInt("theme", 3) == 3) paint(darkBehind);
+                      }
+                      public void onFailure(int error) {}
+                  });
+              }
+              
               private void place() {
                   int width = getResources().getDisplayMetrics().widthPixels;
                   float d = getResources().getDisplayMetrics().density;
@@ -245,10 +289,10 @@ jobs:
                   boolean land = getResources().getConfiguration().orientation
                           == Configuration.ORIENTATION_LANDSCAPE;
                   view.setVisibility(land ? View.GONE : View.VISIBLE);
-                  boolean dark = Theme.dark(this, prefs);
-                  view.setTextColor(dark ? Color.WHITE : Color.BLACK);
-                  view.setShadowLayer(4, 0, 0, dark ? Color.BLACK : Color.WHITE);
-                  wm.updateViewLayout(view, lp);
+                  boolean auto = prefs.getInt("theme", 3) == 3 && Build.VERSION.SDK_INT >= 30;
+                  // in auto mode the screen sample decides; dark = white text
+                  paint(auto ? darkBehind : Theme.dark(this, prefs));
+                                    wm.updateViewLayout(view, lp);
               }
 
               protected void onServiceConnected() {

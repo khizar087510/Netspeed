@@ -118,12 +118,23 @@ jobs:
                   t.setText("\nPosition (left - right)");
                   l.addView(t);
 
+                  final CheckBox auto = new CheckBox(this);
+                  auto.setText("Auto position (camera ke right par)");
+                  auto.setChecked(p.getBoolean("auto", true));
+                  auto.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                      public void onCheckedChanged(CompoundButton x, boolean on) {
+                          p.edit().putBoolean("auto", on).apply();
+                      }
+                  });
+                  l.addView(auto);
+                  
                   SeekBar s = new SeekBar(this);
                   s.setMax(100);
                   s.setProgress(p.getInt("pos", 65));
                   s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                       public void onProgressChanged(SeekBar x, int v, boolean user) {
                           p.edit().putInt("pos", v).apply();
+                          if (user) auto.setChecked(false);
                       }
                       public void onStartTrackingTouch(SeekBar x) {}
                       public void onStopTrackingTouch(SeekBar x) {}
@@ -215,7 +226,20 @@ jobs:
               private void place() {
                   int width = getResources().getDisplayMetrics().widthPixels;
                   float d = getResources().getDisplayMetrics().density;
-                  lp.x = (int) ((width - 70 * d) * prefs.getInt("pos", 65) / 100);
+                  if (prefs.getBoolean("auto", true)) {
+                      lp.x = (int) (width / 2 + 22 * d);
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          DisplayCutout c = wm.getDefaultDisplay().getCutout();
+                          if (c != null) {
+                              android.graphics.Rect r = c.getBoundingRectTop();
+                              // camera in the middle: sit just to its right
+                              if (!r.isEmpty() && r.left > width / 4 && r.right < width * 3 / 4)
+                                  lp.x = (int) (r.right + 6 * d);
+                          }
+                      }
+                  } else {
+                      lp.x = (int) ((width - 70 * d) * prefs.getInt("pos", 65) / 100);
+                  }
                   int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
                   lp.height = id > 0 ? getResources().getDimensionPixelSize(id) : (int) (28 * d);
                   boolean land = getResources().getConfiguration().orientation

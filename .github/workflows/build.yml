@@ -5,13 +5,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Write source and build
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          mkdir -p app/java/com/my/speed app/res/xml out/classes out/dex
+          mkdir -p app/java/com/my/speed app/res/xml app/res/drawable app/res/mipmap-anydpi-v26 out/classes out/dex
           cd app
 
           cat > AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.my.speed">
-            <application android:label="Net Speed">
+            <application android:label="Net Speed" android:icon="@mipmap/ic" android:roundIcon="@mipmap/ic">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -35,6 +37,51 @@ jobs:
               android:canRetrieveWindowContent="false"/>
           EOF
 
+          cat > res/drawable/bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+            <gradient android:angle="315" android:startColor="#1E88E5" android:endColor="#0D2A66"/>
+          </shape>
+          EOF
+
+          cat > res/drawable/fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+            <path android:pathData="M33,66 A24,24 0 1,1 75,66" android:strokeColor="#FFFFFF"
+                android:strokeWidth="6" android:strokeLineCap="round"/>
+            <path android:pathData="M54,56 L67,42" android:strokeColor="#FFD54F"
+                android:strokeWidth="5" android:strokeLineCap="round"/>
+            <path android:pathData="M54,50 a6,6 0 1,0 0.1,0z" android:fillColor="#FFD54F"/>
+            <path android:pathData="M42,70 v10 M37,76 l5,5 l5,-5 M66,81 v-10 M61,75 l5,-5 l5,5"
+                android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineCap="round"
+                android:strokeLineJoin="round"/>
+          </vector>
+          EOF
+
+          cat > res/mipmap-anydpi-v26/ic.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@drawable/bg"/>
+            <foreground android:drawable="@drawable/fg"/>
+          </adaptive-icon>
+          EOF
+
+          cat > java/com/my/speed/Theme.java <<'EOF'
+          package com.my.speed;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.content.res.Configuration;
+
+          class Theme {
+              static boolean dark(Context c, SharedPreferences p) {
+                  int mode = p.getInt("theme", 0);
+                  if (mode != 0) return mode == 2;
+                  return (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                          == Configuration.UI_MODE_NIGHT_YES;
+              }
+          }
+          EOF
+
           cat > java/com/my/speed/MainActivity.java <<'EOF'
           package com.my.speed;
 
@@ -48,6 +95,10 @@ jobs:
 
           public class MainActivity extends Activity {
               protected void onCreate(Bundle b) {
+                  final SharedPreferences pref = getSharedPreferences("s", MODE_PRIVATE);
+                  setTheme(Theme.dark(this, pref)
+                          ? android.R.style.Theme_DeviceDefault_NoActionBar
+                          : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
                   super.onCreate(b);
                   final SharedPreferences p = getSharedPreferences("s", MODE_PRIVATE);
                   LinearLayout l = new LinearLayout(this);
@@ -78,6 +129,27 @@ jobs:
                       public void onStopTrackingTouch(SeekBar x) {}
                   });
                   l.addView(s);
+
+                  TextView h = new TextView(this);
+                  h.setText("\nTheme");
+                  l.addView(h);
+
+                  RadioGroup g = new RadioGroup(this);
+                  String[] names = {"System ke mutabiq", "Light", "Dark"};
+                  for (int i = 0; i < names.length; i++) {
+                      RadioButton r = new RadioButton(this);
+                      r.setId(100 + i);
+                      r.setText(names[i]);
+                      g.addView(r);
+                  }
+                  g.check(100 + p.getInt("theme", 0));
+                  g.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+                      public void onCheckedChanged(RadioGroup x, int id) {
+                          p.edit().putInt("theme", id - 100).apply();
+                          recreate();
+                      }
+                  });
+                  l.addView(g);
                   setContentView(l);
               }
           }
@@ -149,16 +221,17 @@ jobs:
                   boolean land = getResources().getConfiguration().orientation
                           == Configuration.ORIENTATION_LANDSCAPE;
                   view.setVisibility(land ? View.GONE : View.VISIBLE);
+                  boolean dark = Theme.dark(this, prefs);
+                  view.setTextColor(dark ? Color.WHITE : Color.BLACK);
+                  view.setShadowLayer(4, 0, 0, dark ? Color.BLACK : Color.WHITE);
                   wm.updateViewLayout(view, lp);
               }
 
               protected void onServiceConnected() {
                   wm = (WindowManager) getSystemService(WINDOW_SERVICE);
                   prefs = getSharedPreferences("s", MODE_PRIVATE);
-                  view = new TextView(this);
-                  view.setTextColor(Color.WHITE);
+                  view = new TextView(new ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault));
                   view.setTextSize(11);
-                  view.setShadowLayer(4, 0, 0, Color.BLACK);
                   view.setGravity(Gravity.CENTER_VERTICAL);
 
                   lp = new WindowManager.LayoutParams(
@@ -209,15 +282,19 @@ jobs:
           JAR=$(ls -d $ANDROID_HOME/platforms/android-*/android.jar | sort -V | tail -1)
           $BT/aapt2 compile --dir res -o ../out/res.zip
           $BT/aapt2 link -I $JAR --manifest AndroidManifest.xml --min-sdk-version 26 \
-            --target-sdk-version 34 --version-code 1 --version-name 1.0 \
+            --target-sdk-version 34 --version-code ${{ github.run_number }} --version-name 1.${{ github.run_number }} \
             -o ../out/base.apk ../out/res.zip
           javac -source 8 -target 8 -classpath $JAR -d ../out/classes java/com/my/speed/*.java
           $BT/d8 --min-api 26 --lib $JAR --output ../out/dex $(find ../out/classes -name '*.class')
           cd ../out
           zip -j base.apk dex/classes.dex
           $BT/zipalign -f 4 base.apk NetSpeed.apk
-          keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias k \
-            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NetSpeed"
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "$SIGNING_KEY" | base64 -d > k.jks
+          else
+            keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias k \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NetSpeed"
+          fi
           $BT/apksigner sign --ks k.jks --ks-pass pass:android NetSpeed.apk
       - uses: actions/upload-artifact@v4
         with:
